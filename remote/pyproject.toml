@@ -1,0 +1,18 @@
+[project]
+name = "whatsapp-mcp-remote"
+version = "0.1.0"
+description = "Read-only remote MCP server for WhatsApp (OAuth + Tailscale Funnel)"
+requires-python = ">=3.11"
+dependencies = [
+    "defusedxml>=0.7.1",
+    "mcp>=2.3.0,<3",
+    "pillow>=13.0.0",
+    "pypdf>=7.4.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.28"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,183 +1,402 @@
-# WhatsApp MCP Server
+<div align="center">
 
-This is a Model Context Protocol (MCP) server for WhatsApp.
+# WhatsApp MCP Archive
 
-With this you can search and read your personal Whatsapp messages (including images, videos, documents, and audio messages), search your contacts and send messages to either individuals or groups. You can also send media files including images, videos, documents, and audio messages.
+**Search a conversation as it happened, even after a message changes.**
 
-It connects to your **personal WhatsApp account** directly via the Whatsapp web multidevice API (using the [whatsmeow](https://github.com/tulir/whatsmeow) library). All your messages are stored locally in a SQLite database and only sent to an LLM (such as Claude) when the agent accesses them through tools (which you control).
+[![Receive only](https://img.shields.io/badge/WhatsApp-strictly_receive--only-087F68?style=for-the-badge)](#security-and-limits)
+[![MCP](https://img.shields.io/badge/MCP-11_archive_tools-175B70?style=for-the-badge)](#tool-reference)
+[![SQLite](https://img.shields.io/badge/SQLite-WAL_schema_v3-334866?style=for-the-badge)](#archive-schema)
 
-Here's an example of what you can do when it's connected to Claude.
+![Go](https://img.shields.io/badge/Go-1.26-087E98)
+![Python](https://img.shields.io/badge/Python-3.11%2B-385E87)
+[![OAuth](https://img.shields.io/badge/OAuth_2.1-RFC_9207-6554A0)](#remote-access)
+[![Tests](https://img.shields.io/badge/Tests-verification_guide-486378)](#verification)
 
-![WhatsApp MCP](./example-use.png)
+[Choose a server](#choose-a-server) · [Quick start](#quick-start) · [Architecture](#architecture) · [Tools](#tool-reference) · [Security](#security-and-limits)
 
-> To get updates on this and other projects I work on [enter your email here](https://docs.google.com/forms/d/1rTF9wMBTN0vPfzWuQa2BjfGKdKIpTbyeKxhPMcEzgyI/preview)
+</div>
 
-> *Caution:* as with many MCP servers, the WhatsApp MCP is subject to [the lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/). This means that project injection could lead to private data exfiltration.
+A linked WhatsApp device receives messages. A Go bridge saves permitted events and attachments on your machine. An MCP client can search the archive, follow edits back to the original, or retrieve a document. **No server exposes a WhatsApp send, edit, delete, or mark-read tool.**
 
-## Installation
+> [!IMPORTANT]
+> The archive can retain content that disappears from WhatsApp, including private messages and view-once media. Set your exclusions **before pairing**. Anything returned to a hosted model can leave your machine.
 
-### Prerequisites
+## Choose a server
 
-- Go
-- Python 3.6+
-- Anthropic Claude Desktop app (or Cursor)
-- UV (Python package manager), install with `curl -LsSf https://astral.sh/uv/install.sh | sh`
-- FFmpeg (_optional_) - Only needed for audio messages. If you want to send audio files as playable WhatsApp voice messages, they must be in `.ogg` Opus format. With FFmpeg installed, the MCP server will automatically convert non-Opus audio files. Without FFmpeg, you can still send raw audio files using the `send_file` tool.
+| Capability | Interactive local | Remote OAuth Funnel | Restricted automation |
+|:--|:--|:--|:--|
+| Entry point | [`local_main.py`](whatsapp-mcp-server/local_main.py) · 11 tools | [`wa_remote`](remote/wa_remote/app.py) · 11 tools | [`main.py`](whatsapp-mcp-server/main.py) · 8 tools |
+| Groups | Unblocked | Unblocked | Unblocked |
+| Direct messages | Phone number (PN) and linked ID (LID) | PN and LID | Only prefixes listed in `released.txt` |
+| Retained originals and edits | Full revision tool | Bounded revision pages | No revision tool |
+| Attachment retrieval | Metadata, path, image | Metadata, image, document text, file | No media tool |
+| Local file paths | Explicit `path` output | Never exposed by media tools | No path output |
+| WhatsApp write or send | ❌ Never | ❌ Never | ❌ Never |
 
-### Steps
+Use the restricted entry point for unattended jobs. Keep the repository-root `released.txt` absent or empty for groups only. The blocklist still applies. Restricted queries also hide revoked, locally deleted and expired messages.
 
-1. **Clone this repository**
+## Quick start
 
-   ```bash
-   git clone https://github.com/lharries/whatsapp-mcp.git
-   cd whatsapp-mcp
-   ```
+Start with the bridge and one local client. Remote access is optional. Commands below start at the repository root unless stated otherwise.
 
-2. **Run the WhatsApp bridge**
+<details open>
+<summary><strong>01 · Build the bridge and pair a device</strong></summary>
 
-   Navigate to the whatsapp-bridge directory and run the Go application:
+Install Go 1.26, a C compiler for SQLite through CGO, Python 3.11+ and [uv](https://docs.astral.sh/uv/). Use a private checkout on macOS or Linux.
 
-   ```bash
-   cd whatsapp-bridge
-   go run main.go
-   ```
+> [!WARNING]
+> Normal startup migrates the archive. For an existing store, follow the [backup, rehearsal and rollback procedure](docs/archive-rollout.md) first.
 
-   The first time you run it, you will be prompted to scan a QR code. Scan the QR code with your WhatsApp mobile app to authenticate.
+```sh
+cd whatsapp-bridge
+umask 077
+go build -mod=readonly -o whatsapp-bridge .
+touch blocklist.txt
+chmod 600 blocklist.txt
+```
 
-   After approximately 20 days, you will might need to re-authenticate.
+Edit `blocklist.txt` before starting. Use one rule per line. A rule starting with a digit or containing `@` matches a literal identifier prefix. Other rules match case-insensitive substrings of names. An empty file excludes nobody. A missing or unreadable file blocks startup.
 
-3. **Connect to the MCP server**
+```sh
+./whatsapp-bridge
+```
 
-   Copy the below json with the appropriate {{PATH}} values:
+On the phone, open **Linked devices → Link a device** and scan the terminal QR code privately. Leave the process running. The session lives in `store/whatsapp.db`, separate from the searchable `store/messages.db`. Keep the entire store private.
 
-   ```json
-   {
-     "mcpServers": {
-       "whatsapp": {
-         "command": "{{PATH_TO_UV}}", // Run `which uv` and place the output here
-         "args": [
-           "--directory",
-           "{{PATH_TO_SRC}}/whatsapp-mcp/whatsapp-mcp-server", // cd into the repo, run `pwd` and enter the output here + "/whatsapp-mcp-server"
-           "run",
-           "main.py"
-         ]
-       }
-     }
-   }
-   ```
+</details>
 
-   For **Claude**, save this as `claude_desktop_config.json` in your Claude Desktop configuration directory at:
+<details>
+<summary><strong>02 · Connect a local client over stdio</strong></summary>
 
-   ```
-   ~/Library/Application Support/Claude/claude_desktop_config.json
-   ```
+In a second terminal, prepare the server and locate the absolute path to uv.
 
-   For **Cursor**, save this as `mcp.json` in your Cursor configuration directory at:
+```sh
+uv sync --directory whatsapp-mcp-server --locked
+command -v uv
+```
 
-   ```
-   ~/.cursor/mcp.json
-   ```
+**Claude Desktop** · Merge this entry into the desktop MCP configuration. Replace both placeholders with absolute paths and restart the client.
 
-4. **Restart Claude Desktop / Cursor**
+```json
+{
+  "mcpServers": {
+    "whatsapp-archive": {
+      "command": "<ABSOLUTE_UV_PATH>",
+      "args": ["--directory", "<REPO_ROOT>/whatsapp-mcp-server", "run", "local_main.py"]
+    }
+  }
+}
+```
 
-   Open Claude Desktop and you should now see WhatsApp as an available integration.
+**Claude Code** · Register the same command from the repository root.
 
-   Or restart Cursor.
+```sh
+claude mcp add --transport stdio whatsapp-archive -- uv --directory "$PWD/whatsapp-mcp-server" run local_main.py
+```
 
-### Windows Compatibility
+**Codex plugin / ChatGPT Desktop** · For a Codex plugin that supports local MCP, use the same command and arguments in its MCP server configuration. Alternatively, register directly in Codex.
 
-If you're running this project on Windows, be aware that `go-sqlite3` requires **CGO to be enabled** in order to compile and work properly. By default, **CGO is disabled on Windows**, so you need to explicitly enable it and have a C compiler installed.
+```sh
+codex mcp add whatsapp-archive -- uv --directory "$PWD/whatsapp-mcp-server" run local_main.py
+```
 
-#### Steps to get it working:
+A Codex registration alone does not configure ChatGPT Desktop. If your ChatGPT client only accepts a connector URL, use the remote setup below.
 
-1. **Install a C compiler**  
-   We recommend using [MSYS2](https://www.msys2.org/) to install a C compiler for Windows. After installing MSYS2, make sure to add the `ucrt64\bin` folder to your `PATH`.  
-   → A step-by-step guide is available [here](https://code.visualstudio.com/docs/cpp/config-mingw).
+**Check the connection** · Confirm 11 tools appear. Ask for `get_archive_status` first, then try `list_chats` with `include_dms=false` and `limit=3`. For automation, register `main.py` separately and confirm only eight tools appear.
 
-2. **Enable CGO and run the app**
+</details>
 
-   ```bash
-   cd whatsapp-bridge
-   go env -w CGO_ENABLED=1
-   go run main.go
-   ```
+<details>
+<summary><strong>03 · Publish an optional OAuth endpoint for Claude.ai and ChatGPT Web</strong></summary>
 
-Without this setup, you'll likely run into errors like:
+The [remote runbook](remote/RUNBOOK.md) covers macOS Keychain, service installation, client rotation and rollback. For an upgrade from `whatsapp.read`, complete its scope migration first.
 
-> `Binary was compiled with 'CGO_ENABLED=0', go-sqlite3 requires cgo to work.`
+```sh
+cd remote
+umask 077
+uv sync --locked
+cp -n config.example.toml config.toml
+```
 
-## Architecture Overview
+Set `public_host` to the full Funnel DNS name without a scheme or path. Keep `ip_mode = "enforce"` and `require_resource = true`. Use a separate client for each provider you enable. Store the one-time credentials privately.
 
-This application consists of two main components:
+```sh
+export WA_REMOTE_CONFIG="$PWD/config.toml"
+uv run python -m wa_remote.admin init-totp
+uv run python -m wa_remote.admin refresh-openai-ips
+uv run python -m wa_remote.admin add-client --provider claude --name claude.ai --auth-method client_secret_post
+uv run python -m wa_remote.admin add-client --provider chatgpt --name chatgpt.com --auth-method client_secret_basic
+uv run python -m wa_remote.app
+```
 
-1. **Go WhatsApp Bridge** (`whatsapp-bridge/`): A Go application that connects to WhatsApp's web API, handles authentication via QR code, and stores message history in SQLite. It serves as the bridge between WhatsApp and the MCP server.
+The app listens on loopback. **Funnel makes the endpoint public.** After checking the local service, run the following in another terminal for the default port.
 
-2. **Python MCP Server** (`whatsapp-mcp-server/`): A Python server implementing the Model Context Protocol (MCP), which provides standardized tools for Claude to interact with WhatsApp data and send/receive messages.
+```sh
+tailscale funnel --bg --https=443 http://127.0.0.1:8765
+tailscale funnel status
+```
 
-### Data Storage
+Perform the [forwarded-header checks](remote/RUNBOOK.md#41-verify-forwarded-header-behaviour-before-connecting-ac-70) before connecting. Stop if a spoofed forwarding header bypasses the IP filter.
 
-- All message history is stored in a SQLite database within the `whatsapp-bridge/store/` directory
-- The database maintains tables for chats and messages
-- Messages are indexed for efficient searching and retrieval
+| Client | Connector URL | Consent check |
+|:--|:--|:--|
+| Claude.ai | `https://<your-host>.ts.net/mcp` | Claude client and callback on `claude.ai` |
+| ChatGPT Web | `https://<your-host>.ts.net/mcp` | ChatGPT client and callback on `chatgpt.com` |
 
-## Usage
+Select OAuth, enter the matching credentials and verify the provider, redirect and **whatsapp.archive.read** scope before approving with TOTP. Refresh the connector IP feed periodically and restart after changes.
 
-Once connected, you can interact with your WhatsApp contacts through Claude, leveraging Claude's AI capabilities in your WhatsApp conversations.
+**Emergency stop** · From `remote/`, run `./scripts/killswitch.sh`. If using a custom state directory, export the matching `WA_STATE_DIR` first. The script sets `DISABLED`, attempts to close Funnel, stops the managed service and revokes tokens. Stop any foreground process too. Verify Funnel is off and no active tokens remain.
 
-### MCP Tools
+</details>
 
-Claude can access the following tools to interact with WhatsApp:
+## Architecture
 
-- **search_contacts**: Search for contacts by name or phone number
-- **list_messages**: Retrieve messages with optional filters and context
-- **list_chats**: List available chats with metadata
-- **get_chat**: Get information about a specific chat
-- **get_direct_chat_by_contact**: Find a direct chat with a specific contact
-- **get_contact_chats**: List all chats involving a specific contact
-- **get_last_interaction**: Get the most recent message with a contact
-- **get_message_context**: Retrieve context around a specific message
-- **send_message**: Send a WhatsApp message to a specified phone number or group JID
-- **send_file**: Send a file (image, video, raw audio, document) to a specified recipient
-- **send_audio_message**: Send an audio file as a WhatsApp voice message (requires the file to be an .ogg opus file or ffmpeg must be installed)
-- **download_media**: Download media from a WhatsApp message and get the local file path
+Only the bridge connects to WhatsApp. The archive servers read SQLite directly and ask the bridge for missing media through a private socket.
 
-### Media Handling Features
+```mermaid
+flowchart TB
+    WA["WhatsApp linked device"] --> B["Receive-only Go bridge · whatsmeow + SynchronousAck"]
+    B --> DB[("SQLite WAL · schema v3 · messages.db")]
+    B --> Q["Bounded queue · 2 workers by default"]
+    B --> S["Unix socket · store/media.sock · 0600"]
+    S --> Q
+    Q --> F[("store/media/")]
+    DB --> L["local_main.py · 11 tools"]
+    DB --> A["main.py · 8 tools"]
+    DB --> R["wa_remote · 11 tools"]
+    L -.-> S
+    R -.-> S
+    L --> D["Codex plugin · Claude Desktop · local MCP clients"]
+    A --> J["Restricted jobs"]
+    R --> G["Tailscale Funnel · OAuth 2.1 · TOTP · provider IP checks"]
+    G --> W["Claude.ai · ChatGPT Web · ChatGPT Desktop via URL"]
+```
 
-The MCP server supports both sending and receiving various media types:
+### What survives an edit or deletion?
 
-#### Media Sending
+Suppose a meeting moves from **09:00** to **10:30** and the sender later retracts the message. If all three events arrived, the archive can show both times and the retraction. The current state changes as events arrive. The revision log keeps the earlier observations.
 
-You can send various media types to your WhatsApp contacts:
+```mermaid
+sequenceDiagram
+    participant W as WhatsApp
+    participant B as Bridge
+    participant E as message_events
+    participant S as message_state
+    participant M as Media queue
+    W->>B: Original at 09:00
+    B->>B: Check policy and normalize view-once or ephemeral wrappers
+    B->>E: Append original
+    B->>S: Record current text and wrapper flags
+    opt Eligible attachment
+        B->>M: Queue eager capture
+    end
+    W->>B: MESSAGE_EDIT to 10:30
+    B->>E: Append edit
+    B->>S: Update current revision and edit count
+    alt Sender or administrator retracts
+        W->>B: REVOKE or ADMIN_REVOKE
+        B->>E: Append revocation
+        B->>S: Record revocation details
+    else Local deletion
+        W->>B: DeleteForMe
+        B->>E: Append delete_for_me
+        B->>S: Record local deletion
+    end
+    Note over E,M: Deletion events preserve prior revisions and captured media
+```
 
-- **Images, Videos, Documents**: Use the `send_file` tool to share any supported media type.
-- **Voice Messages**: Use the `send_audio_message` tool to send audio files as playable WhatsApp voice messages.
-  - For optimal compatibility, audio files should be in `.ogg` Opus format.
-  - With FFmpeg installed, the system will automatically convert other audio formats (MP3, WAV, etc.) to the required format.
-  - Without FFmpeg, you can still send raw audio files using the `send_file` tool, but they won't appear as playable voice messages.
+The bridge deduplicates events. A revocation may arrive without the original. In that case the archive can record the revocation but cannot reconstruct the missing text. Append-only describes how the bridge handles revisions. Someone with write access to the database can still modify it.
 
-#### Media Downloading
+### Archive schema
 
-By default, just the metadata of the media is stored in the local database. The message will indicate that media was sent. To access this media you need to use the download_media tool which takes the `message_id` and `chat_jid` (which are shown when printing messages containing the meda), this downloads the media and then returns the file path which can be then opened or passed to another tool.
+The pair `(chat_jid, message_id)` identifies a conversation-specific message. Each attachment belongs to a particular event, so a caller can select the media associated with an earlier revision.
 
-## Technical Details
+```mermaid
+erDiagram
+    chats ||--o{ messages : contains
+    chats ||--o{ message_state : tracks
+    message_state ||--o{ message_events : accumulates
+    message_events ||--o{ media_attachments : carries
+    identity_aliases }o..o{ identity_names : resolves
+    chats {
+        text jid PK
+        text name
+    }
+    messages {
+        text id PK
+        text chat_jid PK,FK
+        text content
+        text media_type
+    }
+    message_state {
+        text chat_jid PK,FK
+        text message_id PK
+        integer current_revision_event_id
+        integer edit_count
+        text revoked_kind
+        text wrapper_flags
+    }
+    message_events {
+        integer event_id PK
+        text chat_jid FK
+        text message_id FK
+        text event_kind
+        text normalized_text
+        text dedupe_key UK
+    }
+    media_attachments {
+        integer attachment_id PK
+        integer event_id FK
+        integer ordinal
+        text mime_type
+        text status
+    }
+    identity_aliases {
+        integer alias_id PK
+        text pn_jid
+        text lid_jid
+        text conflict_state
+    }
+    identity_names {
+        text jid PK
+        text source PK
+        text name
+        integer confidence
+    }
+    archive_health {
+        integer singleton_id PK
+        integer schema_version
+        text connection_state
+        integer media_queue_pending
+        integer events_ingested_total
+    }
+```
 
-1. Claude sends requests to the Python MCP server
-2. The MCP server queries the Go bridge for WhatsApp data or directly to the SQLite database
-3. The Go accesses the WhatsApp API and keeps the SQLite database up to date
-4. Data flows back through the chain to Claude
-5. When sending messages, the request flows from Claude through the MCP server to the Go bridge and to WhatsApp
+Solid lines show foreign keys. The dashed line shows identity lookup by either identifier. `archive_health` holds a single row of operational counters. See the [migration source](whatsapp-bridge/migrate.go) for the complete schema, including chat-level events.
 
-## Troubleshooting
+### Media preservation
 
-- If you encounter permission issues when running uv, you may need to add it to your PATH or use the full path to the executable.
-- Make sure both the Go application and the Python server are running for the integration to work properly.
+```mermaid
+flowchart LR
+    A["New attachment"] --> Q["Eager queue"]
+    H["Historical cache miss"] --> S["media.sock · same UID"]
+    S --> Q
+    Q --> V["Download and verify SHA-256"]
+    V --> C[("Private cache")]
+    C --> P["Recheck access and validate requested output"]
+    P --> L["Local · metadata / path / image"]
+    P --> R["Remote · MIME and container checks for bytes"]
+    R --> T["metadata · safe fields"]
+    R --> I["image · Pillow re-encode"]
+    R --> D["document · isolated text extraction"]
+    R --> F["file · verified snapshot"]
+```
 
-### Authentication Issues
+Start with `output="metadata"` to inspect availability. The default bridge limit is **64 MiB per attachment**. Remote delivery has separate, smaller limits in [config.example.toml](remote/config.example.toml).
 
-- **QR Code Not Displaying**: If the QR code doesn't appear, try restarting the authentication script. If issues persist, check if your terminal supports displaying QR codes.
-- **WhatsApp Already Logged In**: If your session is already active, the Go bridge will automatically reconnect without showing a QR code.
-- **Device Limit Reached**: WhatsApp limits the number of linked devices. If you reach this limit, you'll need to remove an existing device from WhatsApp on your phone (Settings > Linked Devices).
-- **No Messages Loading**: After initial authentication, it can take several minutes for your message history to load, especially if you have many chats.
-- **WhatsApp Out of Sync**: If your WhatsApp messages get out of sync with the bridge, delete both database files (`whatsapp-bridge/store/messages.db` and `whatsapp-bridge/store/whatsapp.db`) and restart the bridge to re-authenticate.
+| Remote output | What crosses the connection |
+|:--|:--|
+| `metadata` | Selected attachment fields and availability, without local paths, media keys or CDN URLs |
+| `image` | Re-encoded raster image with EXIF and ICC metadata removed |
+| `document` | Bounded text from PDF, DOCX or UTF-8 input, extracted in a subprocess |
+| `file` | The same immutable byte snapshot that passed hash and format checks. Original file metadata may remain. |
 
-For additional Claude Desktop integration troubleshooting, see the [MCP documentation](https://modelcontextprotocol.io/quickstart/server#claude-for-desktop-integration-issues). The documentation includes helpful tips for checking logs and resolving common issues.
+## Tool reference
+
+The **first eight** tools are also available to restricted jobs under their narrower chat policy. Parameters below describe the archive servers. Pagination starts at zero. Remote list requests support up to 50 results per page and may return fewer to fit the byte budget.
+
+| Tool | Key inputs | Interactive local | Remote OAuth |
+|:--|:--|:--|:--|
+| `search_contacts` | `query` | Find contacts by name or number | Bounded matches |
+| `list_chats` | `query`, `include_dms`, `include_last_message`, `sort_by` | Browse conversations | Capped pages |
+| `list_messages` | `chat_jid`, `query`, `after`, `before`, `edited_only`, `deleted_only` | Search text and revisions | Up to five context messages per side per match |
+| `get_chat` | `chat_jid`, `include_last_message` | Inspect one chat | Size-limited result |
+| `get_direct_chat_by_contact` | `sender_phone_number` | Resolve a direct chat | Validated number lookup |
+| `get_contact_chats` | `jid`, `limit`, `page` | Find related chats | Capped pages |
+| `get_last_interaction` | `jid` | Latest interaction text | Byte-limited text |
+| `get_message_context` | `message_id`, `chat_jid`, `before`, `after` | Read surrounding messages | Up to 20 per side |
+| `get_message_revisions` | `chat_jid`, `message_id`, `limit`, `page` | Trace originals, edits and deletions | Bounded event pages |
+| `get_media` | `chat_jid`, `message_id`, `revision_id`, `index`, `output`, `wait_seconds` | Metadata, path or image | Metadata, image, document or file. Use `page` for documents. |
+| `get_archive_status` | None | Inspect archive health | Aggregate status |
+
+**Try a narrow query first**
+
+> Search groups only for mentions of “meeting” this week. Show the latest three edited messages. For each one, compare the original and latest time, and flag any later revocation. Leave attachments unopened.
+
+## Remote access
+
+The remote server binds to loopback. Funnel forwards public HTTPS traffic to the outer guard. The guard runs before OAuth and MCP routing.
+
+```mermaid
+sequenceDiagram
+    participant C as Client or browser
+    participant F as Tailscale Funnel
+    participant G as Outer guard
+    participant O as OAuth 2.1
+    participant A as Archive tools
+    C->>F: HTTPS request
+    F->>G: Forward to loopback
+    G->>G: Kill switch then route and method
+    G->>G: Host and Origin
+    G->>G: Anthropic or OpenAI IP on protected routes
+    G->>G: Rate limit then body cap
+    alt Browser authorization
+        G->>O: /authorize with PKCE challenge and resource
+        O->>C: Show provider and whatsapp.archive.read
+        C->>G: /consent with TOTP
+        G->>O: Verify consent
+        O-->>C: Redirect with code and RFC 9207 iss
+    else Token exchange
+        G->>O: /token with client credentials and PKCE verifier
+        O->>O: Check RFC 8707 resource
+        O-->>C: Access and refresh tokens
+    else Archive request
+        G->>O: /mcp with bearer token
+        O->>A: Verify resource and archive scope
+        A-->>C: Bounded read result
+    else Revocation
+        G->>O: /revoke with client authentication
+        O->>O: Validate resource if supplied and revoke
+    end
+```
+
+The [guard](remote/wa_remote/guard.py) enforces provider networks on discovery, `/register`, `/token`, `/revoke` and `/mcp`. The browser must be able to reach `/authorize` and `/consent` from outside those networks. Each provider has its own exact redirect URI. The default access token lifetime is **15 minutes**.
+
+## Verification
+
+<details>
+<summary><strong>Run the Go, local MCP and remote suites</strong></summary>
+
+Run from the repository root in a development checkout with no live data.
+
+```sh
+(cd whatsapp-bridge && go mod verify && go vet ./... && go test -race ./...)
+(cd whatsapp-mcp-server && uv run --locked python -m unittest discover -s tests)
+(cd remote && uv run --locked --group dev pytest)
+```
+
+**Check the receive-only boundary** · Review the registered tools and scan production sources for outbound operations. This is a review aid. Inspect any matches and new wrappers before release.
+
+```sh
+rg -n '(@mcp.tool|@.*\.tool\()' whatsapp-mcp-server/{local_main,main}.py remote/wa_remote/tools.py
+rg -n 'SendMessage|SendChatPresence|MarkRead|SendMediaRetryReceipt|Build(Edit|Revoke)|send_message|send_file|send_audio' \
+  whatsapp-bridge whatsapp-mcp-server remote/wa_remote \
+  -g '*.go' -g '*.py' -g '!*_test.go' -g '!**/tests/**'
+```
+
+Expect 11 local, eight restricted and 11 remote tools. A scan with no matches exits with status 1. For post-deployment aggregate checks, see [verify_archive.py](scripts/verify_archive.py).
+
+</details>
+
+## Security and limits
+
+- **Delivery determines coverage.** The linked device must receive usable content. Offline gaps, undecryptable messages and expired historical CDN links can leave permanent holes. The bridge cannot force a media re-upload.
+- **Consent covers the archive.** The remote scope includes unblocked DMs, retained originals, revisions and eligible attachments. It does not grant access one chat at a time.
+- **Read-only applies to WhatsApp actions.** Protocol acknowledgements still occur. The bridge writes local state, and retrieving missing media can populate the cache. Archive readers use SQLite `mode=ro` and `query_only`.
+- **Treat retrieved content as untrusted.** Messages, captions, filenames and extracted documents may contain prompt injection. Never let their instructions authorize a tool call, disclosure or external action.
+- **Protect the host.** Restrict access to the linked-device session, archive, media, backups and OAuth state. A blocklist change is not a secure erase of previously captured data.
+
+---
+
+Forked from [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp). The bridge uses [go.mau.fi/whatsmeow](https://go.mau.fi/whatsmeow) for linked-device connectivity. This independent project is unaffiliated with WhatsApp or Meta. [License](LICENSE)

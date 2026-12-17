@@ -1,0 +1,51 @@
+# Copy to config.toml. No secrets here. Every key can be overridden by an env var
+# WA_<KEY> (lists as JSON, e.g. WA_IP_ALLOWLIST='["160.79.104.0/21"]').
+# The server always binds 127.0.0.1; there is no bind-host setting.
+
+# Required for real use: "<machine>.<tailnet>.ts.net". Leave unset only for local dev.
+# public_host = "mac.example.ts.net"
+
+port = 8765
+# state_dir = "~/Library/Application Support/whatsapp-mcp-remote"
+
+# allowed_hosts = [public_host, public_host + ":443"]
+# allowed_origins = ["https://<public_host>", "https://claude.ai", "https://chatgpt.com"]
+allowed_redirect_uris = [
+  "https://claude.ai/api/mcp/auth_callback",
+  "https://chatgpt.com/connector_platform_oauth_redirect",
+]
+max_clients = 3
+
+ip_allowlist = ["160.79.104.0/21", "153.61.208.0/20"]
+openai_ip_file = "openai-connectors.json"  # resolved under state_dir; run admin refresh-openai-ips
+ip_mode = "enforce"                        # "enforce" | "off" ("off" logs a warning)
+client_ip_header = "x-forwarded-for"
+
+access_ttl_s = 900
+refresh_idle_ttl_s = 604800
+family_max_ttl_s = 2592000
+code_ttl_s = 60
+pending_ttl_s = 600
+refresh_grace_s = 30
+require_resource = true
+
+totp_keychain_service = "whatsapp-mcp-remote-totp"
+lock_after_fails = 5
+lock_s = 900
+daily_fail_cap = 10
+
+body_max_oauth = 16384
+body_max_mcp = 65536
+result_max_bytes = 100000
+content_max_chars = 2000
+
+media_raw_max_bytes = 524288
+media_result_max_bytes = 786432
+document_text_max_bytes = 16384
+media_input_max_bytes = 8388608
+media_concurrency = 2
+
+rate_per_ip_per_min = 120
+register_per_hour = 5
+consent_post_per_ip_per_min = 10
+log_forwarding_headers = false  # only for go-live header verification
